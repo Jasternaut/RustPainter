@@ -1,4 +1,5 @@
 mod app;
+mod lab1;
 mod model;
 
 fn main() -> eframe::Result {

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Vec2};
 use rfd::FileDialog;
 
+use crate::lab1::CircleSquareCutout;
 use crate::model::{Pattern, Project, Stroke as BrushStroke};
 
 const INK_COLORS: [[u8; 4]; 8] = [
@@ -23,7 +24,10 @@ pub struct PainterApp {
     selected_pattern: Pattern,
     selected_color: [u8; 4],
     eraser_active: bool,
+    lab1_tool_active: bool,
     active_stroke: Option<BrushStroke>,
+    active_figure_start: Option<Pos2>,
+    active_figure: Option<CircleSquareCutout>,
     current_file: Option<PathBuf>,
     status: String,
 }
@@ -35,7 +39,10 @@ impl Default for PainterApp {
             selected_pattern: Pattern::Solid,
             selected_color: INK_COLORS[0],
             eraser_active: false,
+            lab1_tool_active: false,
             active_stroke: None,
+            active_figure_start: None,
+            active_figure: None,
             current_file: None,
             status: "Готово к рисованию".to_owned(),
         }
@@ -78,6 +85,7 @@ impl PainterApp {
                     }
                     if ui.selectable_label(self.eraser_active, "Стёрка").clicked() {
                         self.eraser_active = !self.eraser_active;
+                        self.lab1_tool_active = false;
                         self.status = if self.eraser_active {
                             "Стёрка включена".to_owned()
                         } else {
@@ -111,8 +119,23 @@ impl PainterApp {
                 ui.add_space(8.0);
 
                 for pattern in Pattern::ALL {
-                    ui.selectable_value(&mut self.selected_pattern, pattern, pattern.label());
+                    if ui
+                        .selectable_value(&mut self.selected_pattern, pattern, pattern.label())
+                        .clicked()
+                    {
+                        self.lab1_tool_active = false;
+                    }
                 }
+
+                ui.add_space(20.0);
+                ui.heading("Лабораторная №1");
+                if ui
+                    .selectable_value(&mut self.lab1_tool_active, true, "Вариант 10")
+                    .clicked()
+                {
+                    self.eraser_active = false;
+                }
+                ui.label("Круг с квадратным вырезом");
 
                 ui.add_space(20.0);
                 ui.heading("Цвет");
@@ -134,7 +157,11 @@ impl PainterApp {
                 }
 
                 ui.add_space(20.0);
-                ui.label("Зажмите левую кнопку мыши и ведите курсор по холсту.");
+                ui.label(if self.lab1_tool_active {
+                    "Перетащите мышь, чтобы задать размер фигуры; щелчок добавит фигуру стандартного размера."
+                } else {
+                    "Зажмите левую кнопку мыши и ведите курсор по холсту."
+                });
             });
     }
 
@@ -149,7 +176,11 @@ impl PainterApp {
                 ui.horizontal(|ui| {
                     ui.label(&self.status);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(format!("Штрихов: {}", self.project.strokes.len()));
+                        ui.label(format!(
+                            "Штрихов: {} · фигур: {}",
+                            self.project.strokes.len(),
+                            self.project.lab1_figures.len()
+                        ));
                     });
                 });
             });
@@ -176,46 +207,104 @@ impl PainterApp {
                     egui::StrokeKind::Inside,
                 );
 
-                if response.drag_started() {
-                    let position = response
-                        .interact_pointer_pos()
-                        .unwrap_or(canvas_rect.center());
-                    self.active_stroke = Some(self.create_stroke(canvas_rect, position));
-                }
-
-                if response.dragged()
-                    && let (Some(stroke), Some(position)) =
-                        (&mut self.active_stroke, response.interact_pointer_pos())
-                {
-                    let point = normalized_position(canvas_rect, position);
-                    if stroke.points.last().is_none_or(|last| {
-                        let dx = last[0] - point[0];
-                        let dy = last[1] - point[1];
-                        dx * dx + dy * dy > 0.00001
-                    }) {
-                        stroke.points.push(point);
+                if self.lab1_tool_active {
+                    if response.drag_started() {
+                        let position = response
+                            .interact_pointer_pos()
+                            .unwrap_or(canvas_rect.center());
+                        self.active_figure_start = Some(position);
+                        self.active_figure = Some(CircleSquareCutout::from_drag(
+                            canvas_rect,
+                            position,
+                            position,
+                            self.selected_color,
+                        ));
                     }
-                }
 
-                if response.drag_stopped()
-                    && let Some(stroke) = self.active_stroke.take()
-                {
-                    self.project.strokes.push(stroke);
-                }
+                    if response.dragged()
+                        && let (Some(start), Some(position)) =
+                            (self.active_figure_start, response.interact_pointer_pos())
+                    {
+                        self.active_figure = Some(CircleSquareCutout::from_drag(
+                            canvas_rect,
+                            start,
+                            position,
+                            self.selected_color,
+                        ));
+                    }
 
-                if response.clicked()
-                    && let Some(position) = response.interact_pointer_pos()
-                {
-                    self.project
-                        .strokes
-                        .push(self.create_stroke(canvas_rect, position));
+                    let mut finished_drag = false;
+                    if response.drag_stopped() {
+                        self.active_figure_start = None;
+                        if let Some(figure) = self.active_figure.take() {
+                            self.project.lab1_figures.push(figure);
+                            self.status = "Добавлена фигура: вариант 10 лабораторной №1".to_owned();
+                            finished_drag = true;
+                        }
+                    }
+
+                    if !finished_drag
+                        && response.clicked()
+                        && let Some(position) = response.interact_pointer_pos()
+                    {
+                        self.project
+                            .lab1_figures
+                            .push(CircleSquareCutout::from_center(
+                                canvas_rect,
+                                position,
+                                48.0,
+                                self.selected_color,
+                            ));
+                        self.status = "Добавлена фигура: вариант 10 лабораторной №1".to_owned();
+                    }
+                } else {
+                    if response.drag_started() {
+                        let position = response
+                            .interact_pointer_pos()
+                            .unwrap_or(canvas_rect.center());
+                        self.active_stroke = Some(self.create_stroke(canvas_rect, position));
+                    }
+
+                    if response.dragged()
+                        && let (Some(stroke), Some(position)) =
+                            (&mut self.active_stroke, response.interact_pointer_pos())
+                    {
+                        let point = normalized_position(canvas_rect, position);
+                        if stroke.points.last().is_none_or(|last| {
+                            let dx = last[0] - point[0];
+                            let dy = last[1] - point[1];
+                            dx * dx + dy * dy > 0.00001
+                        }) {
+                            stroke.points.push(point);
+                        }
+                    }
+
+                    if response.drag_stopped()
+                        && let Some(stroke) = self.active_stroke.take()
+                    {
+                        self.project.strokes.push(stroke);
+                    }
+
+                    if response.clicked()
+                        && let Some(position) = response.interact_pointer_pos()
+                    {
+                        self.project
+                            .strokes
+                            .push(self.create_stroke(canvas_rect, position));
+                    }
                 }
 
                 for stroke in &self.project.strokes {
                     paint_stroke(&painter, canvas_rect, stroke);
                 }
+                for figure in &self.project.lab1_figures {
+                    figure.show(&painter, canvas_rect);
+                }
                 if let Some(stroke) = &self.active_stroke {
                     paint_stroke(&painter, canvas_rect, stroke);
+                }
+                if let Some(figure) = &self.active_figure {
+                    figure.show(&painter, canvas_rect);
                 }
             });
     }
@@ -223,13 +312,18 @@ impl PainterApp {
     fn new_project(&mut self) {
         self.project = Project::default();
         self.active_stroke = None;
+        self.active_figure_start = None;
+        self.active_figure = None;
         self.current_file = None;
         self.status = "Создан новый проект".to_owned();
     }
 
     fn clear_canvas(&mut self) {
         self.project.strokes.clear();
+        self.project.lab1_figures.clear();
         self.active_stroke = None;
+        self.active_figure_start = None;
+        self.active_figure = None;
         self.status = "Холст очищен".to_owned();
     }
 
@@ -265,6 +359,8 @@ impl PainterApp {
             Ok(project) => {
                 self.project = project;
                 self.active_stroke = None;
+                self.active_figure_start = None;
+                self.active_figure = None;
                 self.current_file = Some(path.clone());
                 self.status = format!("Открыт проект: {}", path.display());
             }

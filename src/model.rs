@@ -34,14 +34,21 @@ pub struct Stroke {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Project {
     pub strokes: Vec<Stroke>,
+    #[serde(default)]
+    pub lab1_figures: Vec<crate::lab1::CircleSquareCutout>,
 }
 
 #[cfg(test)]
 mod tests {
+    use eframe::egui::{Pos2, Rect, Vec2};
+
+    use crate::lab1::CircleSquareCutout;
+
     use super::{Pattern, Project, Stroke};
 
     #[test]
     fn project_round_trips_through_json() {
+        let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0));
         let project = Project {
             strokes: vec![Stroke {
                 points: vec![[0.1, 0.2], [0.8, 0.9]],
@@ -49,11 +56,24 @@ mod tests {
                 color: [30, 120, 210, 255],
                 width: 4.0,
             }],
+            lab1_figures: vec![CircleSquareCutout::from_drag(
+                canvas,
+                Pos2::new(10.0, 10.0),
+                Pos2::new(80.0, 80.0),
+                [218, 66, 66, 255],
+            )],
         };
 
         let json = serde_json::to_string(&project).unwrap();
         let decoded: Project = serde_json::from_str(&json).unwrap();
 
         assert_eq!(decoded, project);
+    }
+
+    #[test]
+    fn project_without_lab1_figures_still_loads() {
+        let decoded: Project = serde_json::from_str(r#"{"strokes":[]}"#).unwrap();
+
+        assert!(decoded.lab1_figures.is_empty());
     }
 }
