@@ -7,6 +7,7 @@ use rfd::FileDialog;
 
 use crate::lab1::CircleSquareCutout;
 use crate::lab2::Polygon;
+use crate::lab3::Spline;
 use crate::model::{Pattern, Project, Stroke as BrushStroke};
 
 const INK_COLORS: [[u8; 4]; 8] = [
@@ -27,10 +28,12 @@ pub struct PainterApp {
     eraser_active: bool,
     lab1_tool_active: bool,
     lab2_polygon_tool_active: bool,
+    lab3_spline_tool_active: bool,
     active_stroke: Option<BrushStroke>,
     active_figure_start: Option<Pos2>,
     active_figure: Option<CircleSquareCutout>,
     active_polygon_points: Vec<[f32; 2]>,
+    active_spline_points: Vec<[f32; 2]>,
     selected_polygon: Option<usize>,
     polygon_rotation_degrees: f32,
     polygon_shift_x: f32,
@@ -49,10 +52,12 @@ impl Default for PainterApp {
             eraser_active: false,
             lab1_tool_active: false,
             lab2_polygon_tool_active: false,
+            lab3_spline_tool_active: false,
             active_stroke: None,
             active_figure_start: None,
             active_figure: None,
             active_polygon_points: Vec::new(),
+            active_spline_points: Vec::new(),
             selected_polygon: None,
             polygon_rotation_degrees: 0.0,
             polygon_shift_x: 0.0,
@@ -102,7 +107,9 @@ impl PainterApp {
                         self.eraser_active = !self.eraser_active;
                         self.lab1_tool_active = false;
                         self.lab2_polygon_tool_active = false;
+                        self.lab3_spline_tool_active = false;
                         self.active_polygon_points.clear();
+                        self.active_spline_points.clear();
                         self.selected_polygon = None;
                         self.status = if self.eraser_active {
                             "Стёрка включена".to_owned()
@@ -148,7 +155,9 @@ impl PainterApp {
                         self.eraser_active = false;
                         self.lab1_tool_active = false;
                         self.lab2_polygon_tool_active = false;
+                        self.lab3_spline_tool_active = false;
                         self.active_polygon_points.clear();
+                        self.active_spline_points.clear();
                         self.selected_polygon = None;
                     }
                 }
@@ -162,10 +171,29 @@ impl PainterApp {
                 if response.clicked() {
                     self.lab2_polygon_tool_active = true;
                     self.lab1_tool_active = false;
+                    self.lab3_spline_tool_active = false;
                     self.eraser_active = false;
                     self.active_polygon_points.clear();
+                    self.active_spline_points.clear();
                     self.selected_polygon = None;
                     self.status = "Щёлкните на холсте, чтобы добавить вершины полигона".to_owned();
+                }
+
+                let response = spline_tool_button(
+                    ui,
+                    self.lab3_spline_tool_active,
+                    self.selected_color,
+                )
+                .on_hover_text("Замкнутая сплайновая кривая");
+                if response.clicked() {
+                    self.lab3_spline_tool_active = true;
+                    self.lab1_tool_active = false;
+                    self.lab2_polygon_tool_active = false;
+                    self.eraser_active = false;
+                    self.active_polygon_points.clear();
+                    self.active_spline_points.clear();
+                    self.selected_polygon = None;
+                    self.status = "Щёлкните на холсте, чтобы добавить опорные точки сплайна".to_owned();
                 }
 
                 let response = shape_tool_button(ui, self.lab1_tool_active, self.selected_color)
@@ -173,8 +201,10 @@ impl PainterApp {
                 if response.clicked() {
                     self.lab1_tool_active = true;
                     self.lab2_polygon_tool_active = false;
+                    self.lab3_spline_tool_active = false;
                     self.eraser_active = false;
                     self.active_polygon_points.clear();
+                    self.active_spline_points.clear();
                     self.selected_polygon = None;
                 }
 
@@ -190,6 +220,19 @@ impl PainterApp {
                         self.finish_polygon();
                     }
                     ui.label("Добавляйте вершины щелчками по холсту.");
+                }
+                if self.lab3_spline_tool_active {
+                    ui.add_space(6.0);
+                    if ui
+                        .add_enabled(
+                            self.active_spline_points.len() >= 3,
+                            egui::Button::new("Завершить сплайн"),
+                        )
+                        .clicked()
+                    {
+                        self.finish_spline();
+                    }
+                    ui.label("Добавьте не менее трёх опорных точек; контур замкнётся автоматически.");
                 }
 
                 ui.add_space(20.0);
@@ -225,8 +268,10 @@ impl PainterApp {
                             self.selected_polygon = Some(index);
                             self.lab1_tool_active = false;
                             self.lab2_polygon_tool_active = false;
+                            self.lab3_spline_tool_active = false;
                             self.eraser_active = false;
                             self.active_polygon_points.clear();
+                            self.active_spline_points.clear();
                         }
                     }
                 }
@@ -274,6 +319,8 @@ impl PainterApp {
                     "Перетащите мышь, чтобы задать размер фигуры; щелчок добавит фигуру стандартного размера."
                 } else if self.lab2_polygon_tool_active {
                     "Добавьте не менее трёх вершин и завершите полигон кнопкой выше."
+                } else if self.lab3_spline_tool_active {
+                    "Добавьте не менее трёх опорных точек и завершите сплайн кнопкой выше."
                 } else {
                     "Зажмите левую кнопку мыши и ведите курсор по холсту."
                 });
@@ -293,10 +340,13 @@ impl PainterApp {
                     ui.label(&self.status);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(format!(
-                            "Штрихов: {} · фигур: {} · полигонов: {}",
+                            "Штрихов: {} · фигур: {} · полигонов: {} · сплайнов: {}",
                             self.project.strokes.len(),
-                            self.project.lab1_figures.len() + self.project.lab2_polygons.len(),
-                            self.project.lab2_polygons.len()
+                            self.project.lab1_figures.len()
+                                + self.project.lab2_polygons.len()
+                                + self.project.lab3_splines.len(),
+                            self.project.lab2_polygons.len(),
+                            self.project.lab3_splines.len()
                         ));
                     });
                 });
@@ -385,6 +435,16 @@ impl PainterApp {
                         self.status =
                             format!("Вершин полигона: {}", self.active_polygon_points.len());
                     }
+                } else if self.lab3_spline_tool_active {
+                    if response.clicked()
+                        && let Some(position) = response.interact_pointer_pos()
+                    {
+                        self.active_spline_points
+                            .push(normalized_position(canvas_rect, position));
+                        self.selected_polygon = None;
+                        self.status =
+                            format!("Опорных точек сплайна: {}", self.active_spline_points.len());
+                    }
                 } else {
                     if response.drag_started() {
                         let position = response
@@ -431,6 +491,9 @@ impl PainterApp {
                 for (index, polygon) in self.project.lab2_polygons.iter().enumerate() {
                     polygon.show(&painter, canvas_rect, self.selected_polygon == Some(index));
                 }
+                for spline in &self.project.lab3_splines {
+                    spline.show(&painter, canvas_rect);
+                }
                 if let Some(stroke) = &self.active_stroke {
                     paint_stroke(&painter, canvas_rect, stroke);
                 }
@@ -461,6 +524,35 @@ impl PainterApp {
                         painter.circle_filled(*point, 3.0, color32(self.selected_color));
                     }
                 }
+                if !self.active_spline_points.is_empty() {
+                    let mut preview_points = self.active_spline_points.clone();
+                    let mut screen_points = preview_points
+                        .iter()
+                        .map(|point| canvas_position(canvas_rect, *point))
+                        .collect::<Vec<_>>();
+                    if response.hovered()
+                        && let Some(position) = response.interact_pointer_pos()
+                        && screen_points
+                            .last()
+                            .is_none_or(|last| last.distance(position) > 2.0)
+                    {
+                        screen_points.push(position);
+                        preview_points.push(normalized_position(canvas_rect, position));
+                    }
+                    if let Some(spline) = Spline::new(preview_points, self.selected_color) {
+                        spline.show(&painter, canvas_rect);
+                    } else {
+                        for pair in screen_points.windows(2) {
+                            painter.line_segment(
+                                [pair[0], pair[1]],
+                                egui::Stroke::new(1.5_f32, color32(self.selected_color)),
+                            );
+                        }
+                    }
+                    for point in screen_points.iter().take(self.active_spline_points.len()) {
+                        painter.circle_filled(*point, 3.0, color32(self.selected_color));
+                    }
+                }
             });
     }
 
@@ -476,12 +568,24 @@ impl PainterApp {
         }
     }
 
+    fn finish_spline(&mut self) {
+        let points = std::mem::take(&mut self.active_spline_points);
+        if let Some(spline) = Spline::new(points.clone(), self.selected_color) {
+            self.project.lab3_splines.push(spline);
+            self.status = "Сплайн добавлен".to_owned();
+        } else {
+            self.active_spline_points = points;
+            self.status = "Для сплайна нужны три различные опорные точки".to_owned();
+        }
+    }
+
     fn new_project(&mut self) {
         self.project = Project::default();
         self.active_stroke = None;
         self.active_figure_start = None;
         self.active_figure = None;
         self.active_polygon_points.clear();
+        self.active_spline_points.clear();
         self.selected_polygon = None;
         self.current_file = None;
         self.status = "Создан новый проект".to_owned();
@@ -495,6 +599,7 @@ impl PainterApp {
         self.active_figure_start = None;
         self.active_figure = None;
         self.active_polygon_points.clear();
+        self.active_spline_points.clear();
         self.selected_polygon = None;
         self.status = "Холст очищен".to_owned();
     }
@@ -534,6 +639,7 @@ impl PainterApp {
                 self.active_figure_start = None;
                 self.active_figure = None;
                 self.active_polygon_points.clear();
+                self.active_spline_points.clear();
                 self.selected_polygon = None;
                 self.current_file = Some(path.clone());
                 self.status = format!("Открыт проект: {}", path.display());
@@ -759,6 +865,55 @@ fn polygon_tool_button(ui: &mut egui::Ui, selected: bool, color: [u8; 4]) -> egu
         Pos2::new(rect.left() + 44.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         "Полигон",
+        egui::FontId::proportional(14.0),
+        Color32::from_rgb(225, 228, 235),
+    );
+    response
+}
+
+fn spline_tool_button(ui: &mut egui::Ui, selected: bool, color: [u8; 4]) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::click());
+    let fill = if selected {
+        Color32::from_rgb(65, 78, 100)
+    } else if response.hovered() {
+        Color32::from_rgb(56, 59, 68)
+    } else {
+        Color32::from_rgb(48, 51, 59)
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 5.0, fill);
+    painter.rect_stroke(
+        rect,
+        5.0,
+        egui::Stroke::new(
+            1.0_f32,
+            if selected {
+                Color32::from_rgb(115, 153, 215)
+            } else {
+                Color32::from_rgb(70, 73, 82)
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+
+    let curve_points = (0..=12)
+        .map(|index| {
+            let t = index as f32 / 12.0;
+            Pos2::new(
+                rect.left() + 11.0 + t * 22.0,
+                rect.center().y + (t * std::f32::consts::TAU).sin() * 5.0,
+            )
+        })
+        .collect::<Vec<_>>();
+    painter.add(egui::Shape::line(
+        curve_points,
+        egui::Stroke::new(2.0_f32, color32(color)),
+    ));
+    painter.text(
+        Pos2::new(rect.left() + 44.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        "Сплайн",
         egui::FontId::proportional(14.0),
         Color32::from_rgb(225, 228, 235),
     );

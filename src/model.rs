@@ -38,6 +38,8 @@ pub struct Project {
     pub lab1_figures: Vec<crate::lab1::CircleSquareCutout>,
     #[serde(default)]
     pub lab2_polygons: Vec<crate::lab2::Polygon>,
+    #[serde(default)]
+    pub lab3_splines: Vec<crate::lab3::Spline>,
 }
 
 #[cfg(test)]
@@ -71,6 +73,13 @@ mod tests {
                 )
                 .unwrap(),
             ],
+            lab3_splines: vec![
+                crate::lab3::Spline::new(
+                    vec![[0.2, 0.2], [0.8, 0.2], [0.5, 0.8]],
+                    [147, 83, 190, 255],
+                )
+                .unwrap(),
+            ],
         };
 
         let json = serde_json::to_string(&project).unwrap();
@@ -85,5 +94,6 @@ mod tests {
 
         assert!(decoded.lab1_figures.is_empty());
         assert!(decoded.lab2_polygons.is_empty());
+        assert!(decoded.lab3_splines.is_empty());
     }
 }
