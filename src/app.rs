@@ -119,23 +119,24 @@ impl PainterApp {
                 ui.add_space(8.0);
 
                 for pattern in Pattern::ALL {
-                    if ui
-                        .selectable_value(&mut self.selected_pattern, pattern, pattern.label())
-                        .clicked()
-                    {
+                    let response = pattern_button(
+                        ui,
+                        pattern,
+                        self.selected_pattern == pattern,
+                    );
+                    if response.clicked() {
+                        self.selected_pattern = pattern;
                         self.lab1_tool_active = false;
                     }
                 }
 
-                ui.add_space(20.0);
-                ui.heading("Лабораторная №1");
-                if ui
-                    .selectable_value(&mut self.lab1_tool_active, true, "Вариант 10")
-                    .clicked()
-                {
+                ui.add_space(8.0);
+                let response = shape_tool_button(ui, self.lab1_tool_active, self.selected_color)
+                    .on_hover_text("Круг с квадратным вырезом");
+                if response.clicked() {
+                    self.lab1_tool_active = true;
                     self.eraser_active = false;
                 }
-                ui.label("Круг с квадратным вырезом");
 
                 ui.add_space(20.0);
                 ui.heading("Цвет");
@@ -238,7 +239,7 @@ impl PainterApp {
                         self.active_figure_start = None;
                         if let Some(figure) = self.active_figure.take() {
                             self.project.lab1_figures.push(figure);
-                            self.status = "Добавлена фигура: вариант 10 лабораторной №1".to_owned();
+                            self.status = "Фигура добавлена".to_owned();
                             finished_drag = true;
                         }
                     }
@@ -255,7 +256,7 @@ impl PainterApp {
                                 48.0,
                                 self.selected_color,
                             ));
-                        self.status = "Добавлена фигура: вариант 10 лабораторной №1".to_owned();
+                        self.status = "Фигура добавлена".to_owned();
                     }
                 } else {
                     if response.drag_started() {
@@ -402,6 +403,138 @@ fn normalized_position(rect: Rect, position: Pos2) -> [f32; 2] {
         ((position.x - rect.left()) / rect.width()).clamp(0.0, 1.0),
         ((position.y - rect.top()) / rect.height()).clamp(0.0, 1.0),
     ]
+}
+
+fn pattern_button(ui: &mut egui::Ui, pattern: Pattern, selected: bool) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::click());
+    let fill = if selected {
+        Color32::from_rgb(65, 78, 100)
+    } else if response.hovered() {
+        Color32::from_rgb(56, 59, 68)
+    } else {
+        Color32::from_rgb(48, 51, 59)
+    };
+    let icon_color = Color32::from_rgb(225, 228, 235);
+    let painter = ui.painter();
+    painter.rect_filled(rect, 5.0, fill);
+    painter.rect_stroke(
+        rect,
+        5.0,
+        egui::Stroke::new(
+            1.0_f32,
+            if selected {
+                Color32::from_rgb(115, 153, 215)
+            } else {
+                Color32::from_rgb(70, 73, 82)
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+
+    let center = Pos2::new(rect.left() + 22.0, rect.center().y);
+    let stroke = egui::Stroke::new(2.0_f32, icon_color);
+    match pattern {
+        Pattern::Solid => {
+            painter.line_segment(
+                [center - Vec2::new(10.0, 0.0), center + Vec2::new(10.0, 0.0)],
+                stroke,
+            );
+        }
+        Pattern::Dots => {
+            for offset in [-9.0, -3.0, 3.0, 9.0] {
+                painter.circle_filled(center + Vec2::new(offset, 0.0), 2.0, icon_color);
+            }
+        }
+        Pattern::Dashed => {
+            for offset in [-8.0, 0.0, 8.0] {
+                painter.line_segment(
+                    [
+                        center + Vec2::new(offset - 2.5, 0.0),
+                        center + Vec2::new(offset + 2.5, 0.0),
+                    ],
+                    stroke,
+                );
+            }
+        }
+        Pattern::Crosshatch => {
+            for offset in [-6.0, 0.0, 6.0] {
+                let mark_center = center + Vec2::new(offset, 0.0);
+                let radius = 2.5;
+                painter.line_segment(
+                    [
+                        mark_center - Vec2::splat(radius),
+                        mark_center + Vec2::splat(radius),
+                    ],
+                    stroke,
+                );
+                painter.line_segment(
+                    [
+                        mark_center + Vec2::new(-radius, radius),
+                        mark_center + Vec2::new(radius, -radius),
+                    ],
+                    stroke,
+                );
+            }
+        }
+    }
+
+    painter.text(
+        Pos2::new(rect.left() + 44.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        pattern.label(),
+        egui::FontId::proportional(14.0),
+        icon_color,
+    );
+    response
+}
+
+fn shape_tool_button(ui: &mut egui::Ui, selected: bool, color: [u8; 4]) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::click());
+    let fill = if selected {
+        Color32::from_rgb(65, 78, 100)
+    } else if response.hovered() {
+        Color32::from_rgb(56, 59, 68)
+    } else {
+        Color32::from_rgb(48, 51, 59)
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 5.0, fill);
+    painter.rect_stroke(
+        rect,
+        5.0,
+        egui::Stroke::new(
+            1.0_f32,
+            if selected {
+                Color32::from_rgb(115, 153, 215)
+            } else {
+                Color32::from_rgb(70, 73, 82)
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+
+    let center = Pos2::new(rect.left() + 22.0, rect.center().y);
+    painter.circle_filled(center, 11.0, color32(color));
+    painter.circle_stroke(
+        center,
+        11.0,
+        egui::Stroke::new(1.0_f32, Color32::from_rgb(225, 228, 235)),
+    );
+    painter.rect_filled(
+        Rect::from_center_size(center, Vec2::splat(9.0)),
+        0.0,
+        Color32::WHITE,
+    );
+    painter.text(
+        Pos2::new(rect.left() + 44.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        "Круг с вырезом",
+        egui::FontId::proportional(14.0),
+        Color32::from_rgb(225, 228, 235),
+    );
+    response
 }
 
 fn paint_stroke(painter: &egui::Painter, rect: Rect, stroke: &BrushStroke) {
