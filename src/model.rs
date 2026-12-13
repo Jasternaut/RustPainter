@@ -36,6 +36,8 @@ pub struct Project {
     pub strokes: Vec<Stroke>,
     #[serde(default)]
     pub lab1_figures: Vec<crate::lab1::CircleSquareCutout>,
+    #[serde(default)]
+    pub lab2_polygons: Vec<crate::lab2::Polygon>,
 }
 
 #[cfg(test)]
@@ -62,6 +64,13 @@ mod tests {
                 Pos2::new(80.0, 80.0),
                 [218, 66, 66, 255],
             )],
+            lab2_polygons: vec![
+                crate::lab2::Polygon::new(
+                    vec![[0.1, 0.1], [0.5, 0.1], [0.5, 0.5]],
+                    [30, 120, 210, 255],
+                )
+                .unwrap(),
+            ],
         };
 
         let json = serde_json::to_string(&project).unwrap();
@@ -75,5 +84,6 @@ mod tests {
         let decoded: Project = serde_json::from_str(r#"{"strokes":[]}"#).unwrap();
 
         assert!(decoded.lab1_figures.is_empty());
+        assert!(decoded.lab2_polygons.is_empty());
     }
 }

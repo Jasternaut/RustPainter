@@ -6,6 +6,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, Vec2};
 use rfd::FileDialog;
 
 use crate::lab1::CircleSquareCutout;
+use crate::lab2::Polygon;
 use crate::model::{Pattern, Project, Stroke as BrushStroke};
 
 const INK_COLORS: [[u8; 4]; 8] = [
@@ -25,9 +26,16 @@ pub struct PainterApp {
     selected_color: [u8; 4],
     eraser_active: bool,
     lab1_tool_active: bool,
+    lab2_polygon_tool_active: bool,
     active_stroke: Option<BrushStroke>,
     active_figure_start: Option<Pos2>,
     active_figure: Option<CircleSquareCutout>,
+    active_polygon_points: Vec<[f32; 2]>,
+    selected_polygon: Option<usize>,
+    polygon_rotation_degrees: f32,
+    polygon_shift_x: f32,
+    polygon_shift_y: f32,
+    canvas_size: Vec2,
     current_file: Option<PathBuf>,
     status: String,
 }
@@ -40,9 +48,16 @@ impl Default for PainterApp {
             selected_color: INK_COLORS[0],
             eraser_active: false,
             lab1_tool_active: false,
+            lab2_polygon_tool_active: false,
             active_stroke: None,
             active_figure_start: None,
             active_figure: None,
+            active_polygon_points: Vec::new(),
+            selected_polygon: None,
+            polygon_rotation_degrees: 0.0,
+            polygon_shift_x: 0.0,
+            polygon_shift_y: 0.0,
+            canvas_size: Vec2::splat(1.0),
             current_file: None,
             status: "Готово к рисованию".to_owned(),
         }
@@ -86,6 +101,9 @@ impl PainterApp {
                     if ui.selectable_label(self.eraser_active, "Стёрка").clicked() {
                         self.eraser_active = !self.eraser_active;
                         self.lab1_tool_active = false;
+                        self.lab2_polygon_tool_active = false;
+                        self.active_polygon_points.clear();
+                        self.selected_polygon = None;
                         self.status = if self.eraser_active {
                             "Стёрка включена".to_owned()
                         } else {
@@ -115,7 +133,8 @@ impl PainterApp {
                     .inner_margin(14.0),
             )
             .show(context, |ui| {
-                ui.heading("Паттерны");
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.heading("Инструменты");
                 ui.add_space(8.0);
 
                 for pattern in Pattern::ALL {
@@ -126,16 +145,51 @@ impl PainterApp {
                     );
                     if response.clicked() {
                         self.selected_pattern = pattern;
+                        self.eraser_active = false;
                         self.lab1_tool_active = false;
+                        self.lab2_polygon_tool_active = false;
+                        self.active_polygon_points.clear();
+                        self.selected_polygon = None;
                     }
                 }
 
                 ui.add_space(8.0);
+                let response = polygon_tool_button(
+                    ui,
+                    self.lab2_polygon_tool_active,
+                    self.selected_color,
+                );
+                if response.clicked() {
+                    self.lab2_polygon_tool_active = true;
+                    self.lab1_tool_active = false;
+                    self.eraser_active = false;
+                    self.active_polygon_points.clear();
+                    self.selected_polygon = None;
+                    self.status = "Щёлкните на холсте, чтобы добавить вершины полигона".to_owned();
+                }
+
                 let response = shape_tool_button(ui, self.lab1_tool_active, self.selected_color)
                     .on_hover_text("Круг с квадратным вырезом");
                 if response.clicked() {
                     self.lab1_tool_active = true;
+                    self.lab2_polygon_tool_active = false;
                     self.eraser_active = false;
+                    self.active_polygon_points.clear();
+                    self.selected_polygon = None;
+                }
+
+                if self.lab2_polygon_tool_active {
+                    ui.add_space(6.0);
+                    if ui
+                        .add_enabled(
+                            self.active_polygon_points.len() >= 3,
+                            egui::Button::new("Завершить полигон"),
+                        )
+                        .clicked()
+                    {
+                        self.finish_polygon();
+                    }
+                    ui.label("Добавляйте вершины щелчками по холсту.");
                 }
 
                 ui.add_space(20.0);
@@ -157,11 +211,72 @@ impl PainterApp {
                     });
                 }
 
+                if !self.project.lab2_polygons.is_empty() {
+                    ui.add_space(16.0);
+                    ui.heading("Полигоны");
+                    for index in 0..self.project.lab2_polygons.len() {
+                        if ui
+                            .selectable_label(
+                                self.selected_polygon == Some(index),
+                                format!("Полигон {}", index + 1),
+                            )
+                            .clicked()
+                        {
+                            self.selected_polygon = Some(index);
+                            self.lab1_tool_active = false;
+                            self.lab2_polygon_tool_active = false;
+                            self.eraser_active = false;
+                            self.active_polygon_points.clear();
+                        }
+                    }
+                }
+
+                if let Some(index) = self
+                    .selected_polygon
+                    .filter(|index| *index < self.project.lab2_polygons.len())
+                {
+                    ui.add_space(12.0);
+                    ui.heading("Поворот и перенос");
+                    ui.label("Угол");
+                    ui.add(
+                        egui::DragValue::new(&mut self.polygon_rotation_degrees)
+                            .speed(1.0)
+                            .suffix("°"),
+                    );
+                    ui.label("Смещение X");
+                    ui.add(
+                        egui::DragValue::new(&mut self.polygon_shift_x)
+                            .speed(1.0)
+                            .suffix(" px"),
+                    );
+                    ui.label("Смещение Y");
+                    ui.add(
+                        egui::DragValue::new(&mut self.polygon_shift_y)
+                            .speed(1.0)
+                            .suffix(" px"),
+                    );
+                    if ui.button("Применить преобразование").clicked() {
+                        self.project.lab2_polygons[index].transform(
+                            self.canvas_size,
+                            self.polygon_rotation_degrees,
+                            self.polygon_shift_x,
+                            self.polygon_shift_y,
+                        );
+                        self.status = "Преобразование полигона применено".to_owned();
+                        self.polygon_rotation_degrees = 0.0;
+                        self.polygon_shift_x = 0.0;
+                        self.polygon_shift_y = 0.0;
+                    }
+                }
+
                 ui.add_space(20.0);
                 ui.label(if self.lab1_tool_active {
                     "Перетащите мышь, чтобы задать размер фигуры; щелчок добавит фигуру стандартного размера."
+                } else if self.lab2_polygon_tool_active {
+                    "Добавьте не менее трёх вершин и завершите полигон кнопкой выше."
                 } else {
                     "Зажмите левую кнопку мыши и ведите курсор по холсту."
+                });
                 });
             });
     }
@@ -178,9 +293,10 @@ impl PainterApp {
                     ui.label(&self.status);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(format!(
-                            "Штрихов: {} · фигур: {}",
+                            "Штрихов: {} · фигур: {} · полигонов: {}",
                             self.project.strokes.len(),
-                            self.project.lab1_figures.len()
+                            self.project.lab1_figures.len() + self.project.lab2_polygons.len(),
+                            self.project.lab2_polygons.len()
                         ));
                     });
                 });
@@ -198,6 +314,7 @@ impl PainterApp {
                 let canvas_size = ui.available_size();
                 let (canvas_rect, response) =
                     ui.allocate_exact_size(canvas_size, Sense::click_and_drag());
+                self.canvas_size = canvas_rect.size();
                 let painter = ui.painter_at(canvas_rect);
 
                 painter.rect_filled(canvas_rect, 6.0, Color32::WHITE);
@@ -258,6 +375,16 @@ impl PainterApp {
                             ));
                         self.status = "Фигура добавлена".to_owned();
                     }
+                } else if self.lab2_polygon_tool_active {
+                    if response.clicked()
+                        && let Some(position) = response.interact_pointer_pos()
+                    {
+                        self.active_polygon_points
+                            .push(normalized_position(canvas_rect, position));
+                        self.selected_polygon = None;
+                        self.status =
+                            format!("Вершин полигона: {}", self.active_polygon_points.len());
+                    }
                 } else {
                     if response.drag_started() {
                         let position = response
@@ -301,13 +428,52 @@ impl PainterApp {
                 for figure in &self.project.lab1_figures {
                     figure.show(&painter, canvas_rect);
                 }
+                for (index, polygon) in self.project.lab2_polygons.iter().enumerate() {
+                    polygon.show(&painter, canvas_rect, self.selected_polygon == Some(index));
+                }
                 if let Some(stroke) = &self.active_stroke {
                     paint_stroke(&painter, canvas_rect, stroke);
                 }
                 if let Some(figure) = &self.active_figure {
                     figure.show(&painter, canvas_rect);
                 }
+                if !self.active_polygon_points.is_empty() {
+                    let mut points = self
+                        .active_polygon_points
+                        .iter()
+                        .map(|point| canvas_position(canvas_rect, *point))
+                        .collect::<Vec<_>>();
+                    if response.hovered()
+                        && let Some(position) = response.interact_pointer_pos()
+                        && points
+                            .last()
+                            .is_none_or(|last| last.distance(position) > 2.0)
+                    {
+                        points.push(position);
+                    }
+                    for pair in points.windows(2) {
+                        painter.line_segment(
+                            [pair[0], pair[1]],
+                            egui::Stroke::new(1.5_f32, color32(self.selected_color)),
+                        );
+                    }
+                    for point in points.iter().take(self.active_polygon_points.len()) {
+                        painter.circle_filled(*point, 3.0, color32(self.selected_color));
+                    }
+                }
             });
+    }
+
+    fn finish_polygon(&mut self) {
+        let points = std::mem::take(&mut self.active_polygon_points);
+        if let Some(polygon) = Polygon::new(points.clone(), self.selected_color) {
+            self.project.lab2_polygons.push(polygon);
+            self.selected_polygon = Some(self.project.lab2_polygons.len() - 1);
+            self.status = "Полигон добавлен".to_owned();
+        } else {
+            self.active_polygon_points = points;
+            self.status = "Для полигона нужны три неколлинеарные вершины".to_owned();
+        }
     }
 
     fn new_project(&mut self) {
@@ -315,6 +481,8 @@ impl PainterApp {
         self.active_stroke = None;
         self.active_figure_start = None;
         self.active_figure = None;
+        self.active_polygon_points.clear();
+        self.selected_polygon = None;
         self.current_file = None;
         self.status = "Создан новый проект".to_owned();
     }
@@ -322,9 +490,12 @@ impl PainterApp {
     fn clear_canvas(&mut self) {
         self.project.strokes.clear();
         self.project.lab1_figures.clear();
+        self.project.lab2_polygons.clear();
         self.active_stroke = None;
         self.active_figure_start = None;
         self.active_figure = None;
+        self.active_polygon_points.clear();
+        self.selected_polygon = None;
         self.status = "Холст очищен".to_owned();
     }
 
@@ -362,6 +533,8 @@ impl PainterApp {
                 self.active_stroke = None;
                 self.active_figure_start = None;
                 self.active_figure = None;
+                self.active_polygon_points.clear();
+                self.selected_polygon = None;
                 self.current_file = Some(path.clone());
                 self.status = format!("Открыт проект: {}", path.display());
             }
@@ -403,6 +576,13 @@ fn normalized_position(rect: Rect, position: Pos2) -> [f32; 2] {
         ((position.x - rect.left()) / rect.width()).clamp(0.0, 1.0),
         ((position.y - rect.top()) / rect.height()).clamp(0.0, 1.0),
     ]
+}
+
+fn canvas_position(rect: Rect, position: [f32; 2]) -> Pos2 {
+    Pos2::new(
+        rect.left() + position[0] * rect.width(),
+        rect.top() + position[1] * rect.height(),
+    )
 }
 
 fn pattern_button(ui: &mut egui::Ui, pattern: Pattern, selected: bool) -> egui::Response {
@@ -531,6 +711,54 @@ fn shape_tool_button(ui: &mut egui::Ui, selected: bool, color: [u8; 4]) -> egui:
         Pos2::new(rect.left() + 44.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         "Круг с вырезом",
+        egui::FontId::proportional(14.0),
+        Color32::from_rgb(225, 228, 235),
+    );
+    response
+}
+
+fn polygon_tool_button(ui: &mut egui::Ui, selected: bool, color: [u8; 4]) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::click());
+    let fill = if selected {
+        Color32::from_rgb(65, 78, 100)
+    } else if response.hovered() {
+        Color32::from_rgb(56, 59, 68)
+    } else {
+        Color32::from_rgb(48, 51, 59)
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 5.0, fill);
+    painter.rect_stroke(
+        rect,
+        5.0,
+        egui::Stroke::new(
+            1.0_f32,
+            if selected {
+                Color32::from_rgb(115, 153, 215)
+            } else {
+                Color32::from_rgb(70, 73, 82)
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+
+    let center = Pos2::new(rect.left() + 22.0, rect.center().y);
+    let points = (0..5)
+        .map(|index| {
+            let angle = std::f32::consts::TAU * index as f32 / 5.0 - std::f32::consts::FRAC_PI_2;
+            center + Vec2::new(angle.cos(), angle.sin()) * 11.0
+        })
+        .collect();
+    painter.add(egui::Shape::convex_polygon(
+        points,
+        color32(color),
+        egui::Stroke::new(1.0_f32, Color32::from_rgb(225, 228, 235)),
+    ));
+    painter.text(
+        Pos2::new(rect.left() + 44.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        "Полигон",
         egui::FontId::proportional(14.0),
         Color32::from_rgb(225, 228, 235),
     );
