@@ -8,6 +8,7 @@ use rfd::FileDialog;
 use crate::lab1::CircleSquareCutout;
 use crate::lab2::Polygon;
 use crate::lab3::Spline;
+use crate::lab4::{BUILTIN_BRUSH_COUNT, RasterBitmap, RasterBrush, RasterImage};
 use crate::model::{Pattern, Project, Stroke as BrushStroke};
 
 const INK_COLORS: [[u8; 4]; 8] = [
@@ -29,11 +30,22 @@ pub struct PainterApp {
     lab1_tool_active: bool,
     lab2_polygon_tool_active: bool,
     lab3_spline_tool_active: bool,
+    lab4_image_tool_active: bool,
+    lab4_fill_tool_active: bool,
+    selected_raster_brush: usize,
+    fill_dialog_open: bool,
+    fill_dialog_selection: usize,
+    fill_dialog_brushes: Option<Vec<RasterBrush>>,
     active_stroke: Option<BrushStroke>,
     active_figure_start: Option<Pos2>,
     active_figure: Option<CircleSquareCutout>,
     active_polygon_points: Vec<[f32; 2]>,
     active_spline_points: Vec<[f32; 2]>,
+    active_fill_points: Vec<[f32; 2]>,
+    active_raster_start: Option<Pos2>,
+    pending_raster: Option<RasterBitmap>,
+    pending_raster_texture: Option<egui::TextureHandle>,
+    raster_textures: Vec<Option<egui::TextureHandle>>,
     selected_polygon: Option<usize>,
     polygon_rotation_degrees: f32,
     polygon_shift_x: f32,
@@ -53,11 +65,22 @@ impl Default for PainterApp {
             lab1_tool_active: false,
             lab2_polygon_tool_active: false,
             lab3_spline_tool_active: false,
+            lab4_image_tool_active: false,
+            lab4_fill_tool_active: false,
+            selected_raster_brush: 0,
+            fill_dialog_open: false,
+            fill_dialog_selection: 0,
+            fill_dialog_brushes: None,
             active_stroke: None,
             active_figure_start: None,
             active_figure: None,
             active_polygon_points: Vec::new(),
             active_spline_points: Vec::new(),
+            active_fill_points: Vec::new(),
+            active_raster_start: None,
+            pending_raster: None,
+            pending_raster_texture: None,
+            raster_textures: Vec::new(),
             selected_polygon: None,
             polygon_rotation_degrees: 0.0,
             polygon_shift_x: 0.0,
@@ -73,6 +96,7 @@ impl eframe::App for PainterApp {
     fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
         self.show_toolbar(context);
         self.show_pattern_palette(context);
+        self.show_raster_fill_settings(context);
         self.show_status(context);
         self.show_canvas(context);
     }
@@ -100,24 +124,12 @@ impl PainterApp {
                     if ui.button("Сохранить").clicked() {
                         self.save_project();
                     }
+                    if ui.button("Импорт изображения").clicked() {
+                        self.load_raster_image(context);
+                    }
                     if ui.button("Очистить холст").clicked() {
                         self.clear_canvas();
                     }
-                    if ui.selectable_label(self.eraser_active, "Стёрка").clicked() {
-                        self.eraser_active = !self.eraser_active;
-                        self.lab1_tool_active = false;
-                        self.lab2_polygon_tool_active = false;
-                        self.lab3_spline_tool_active = false;
-                        self.active_polygon_points.clear();
-                        self.active_spline_points.clear();
-                        self.selected_polygon = None;
-                        self.status = if self.eraser_active {
-                            "Стёрка включена".to_owned()
-                        } else {
-                            "Стёрка выключена".to_owned()
-                        };
-                    }
-
                     ui.separator();
                     let file_name = self
                         .current_file
@@ -144,6 +156,11 @@ impl PainterApp {
                 ui.heading("Инструменты");
                 ui.add_space(8.0);
 
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(37, 40, 47))
+                    .corner_radius(10.0)
+                    .inner_margin(8.0)
+                    .show(ui, |ui| {
                 for pattern in Pattern::ALL {
                     let response = pattern_button(
                         ui,
@@ -156,10 +173,34 @@ impl PainterApp {
                         self.lab1_tool_active = false;
                         self.lab2_polygon_tool_active = false;
                         self.lab3_spline_tool_active = false;
+                        self.lab4_image_tool_active = false;
+                        self.lab4_fill_tool_active = false;
                         self.active_polygon_points.clear();
                         self.active_spline_points.clear();
+                        self.active_fill_points.clear();
+                        self.active_raster_start = None;
                         self.selected_polygon = None;
                     }
+                }
+
+                let response = eraser_tool_button(ui, self.eraser_active);
+                if response.clicked() {
+                    self.eraser_active = !self.eraser_active;
+                    self.lab1_tool_active = false;
+                    self.lab2_polygon_tool_active = false;
+                    self.lab3_spline_tool_active = false;
+                    self.lab4_image_tool_active = false;
+                    self.lab4_fill_tool_active = false;
+                    self.active_polygon_points.clear();
+                    self.active_spline_points.clear();
+                    self.active_fill_points.clear();
+                    self.active_raster_start = None;
+                    self.selected_polygon = None;
+                    self.status = if self.eraser_active {
+                        "Стёрка включена".to_owned()
+                    } else {
+                        "Стёрка выключена".to_owned()
+                    };
                 }
 
                 ui.add_space(8.0);
@@ -172,9 +213,13 @@ impl PainterApp {
                     self.lab2_polygon_tool_active = true;
                     self.lab1_tool_active = false;
                     self.lab3_spline_tool_active = false;
+                    self.lab4_image_tool_active = false;
+                    self.lab4_fill_tool_active = false;
                     self.eraser_active = false;
                     self.active_polygon_points.clear();
                     self.active_spline_points.clear();
+                    self.active_fill_points.clear();
+                    self.active_raster_start = None;
                     self.selected_polygon = None;
                     self.status = "Щёлкните на холсте, чтобы добавить вершины полигона".to_owned();
                 }
@@ -189,9 +234,13 @@ impl PainterApp {
                     self.lab3_spline_tool_active = true;
                     self.lab1_tool_active = false;
                     self.lab2_polygon_tool_active = false;
+                    self.lab4_image_tool_active = false;
+                    self.lab4_fill_tool_active = false;
                     self.eraser_active = false;
                     self.active_polygon_points.clear();
                     self.active_spline_points.clear();
+                    self.active_fill_points.clear();
+                    self.active_raster_start = None;
                     self.selected_polygon = None;
                     self.status = "Щёлкните на холсте, чтобы добавить опорные точки сплайна".to_owned();
                 }
@@ -202,11 +251,68 @@ impl PainterApp {
                     self.lab1_tool_active = true;
                     self.lab2_polygon_tool_active = false;
                     self.lab3_spline_tool_active = false;
+                    self.lab4_image_tool_active = false;
+                    self.lab4_fill_tool_active = false;
                     self.eraser_active = false;
                     self.active_polygon_points.clear();
                     self.active_spline_points.clear();
+                    self.active_fill_points.clear();
+                    self.active_raster_start = None;
                     self.selected_polygon = None;
                 }
+
+                let response = raster_tool_button(ui, self.lab4_image_tool_active)
+                    .on_hover_text("Импортировать, разместить и масштабировать изображение");
+                if response.clicked() {
+                    self.lab4_image_tool_active = true;
+                    self.lab1_tool_active = false;
+                    self.lab2_polygon_tool_active = false;
+                    self.lab3_spline_tool_active = false;
+                    self.lab4_fill_tool_active = false;
+                    self.eraser_active = false;
+                    self.active_polygon_points.clear();
+                    self.active_spline_points.clear();
+                    self.active_fill_points.clear();
+                    self.active_raster_start = None;
+                    self.selected_polygon = None;
+                    self.status = if self.pending_raster.is_some() {
+                        "Перетащите мышь по холсту, чтобы разместить изображение".to_owned()
+                    } else {
+                        "Сначала импортируйте изображение с панели инструментов".to_owned()
+                    };
+                }
+
+                ui.horizontal(|ui| {
+                    let fill_width = (ui.available_width() - 40.0).max(0.0);
+                    let response = raster_fill_tool_button(
+                        ui,
+                        self.lab4_fill_tool_active,
+                        fill_width,
+                    )
+                    .on_hover_text("Залить замкнутый контур выбранным растром");
+                if response.clicked() {
+                    self.lab4_fill_tool_active = true;
+                    self.lab1_tool_active = false;
+                    self.lab2_polygon_tool_active = false;
+                    self.lab3_spline_tool_active = false;
+                    self.lab4_image_tool_active = false;
+                    self.eraser_active = false;
+                    self.active_polygon_points.clear();
+                    self.active_spline_points.clear();
+                    self.active_fill_points.clear();
+                    self.active_raster_start = None;
+                    self.selected_polygon = None;
+                    self.status = "Щёлкните на холсте, чтобы задать вершины контура заливки".to_owned();
+                }
+                    if ui
+                        .add_sized([32.0, 40.0], egui::Button::new("⚙"))
+                        .on_hover_text("Параметры заливки")
+                        .clicked()
+                    {
+                        self.open_raster_fill_settings();
+                    }
+                });
+                    });
 
                 if self.lab2_polygon_tool_active {
                     ui.add_space(6.0);
@@ -234,25 +340,44 @@ impl PainterApp {
                     }
                     ui.label("Добавьте не менее трёх опорных точек; контур замкнётся автоматически.");
                 }
+                if self.lab4_fill_tool_active {
+                    ui.add_space(6.0);
+                    if ui
+                        .add_enabled(
+                            self.active_fill_points.len() >= 3,
+                            egui::Button::new("Залить контур"),
+                        )
+                        .clicked()
+                    {
+                        self.finish_raster_fill();
+                    }
+                    ui.label("Добавьте не менее трёх вершин, затем примените пиксельную заливку.");
+                }
 
-                ui.add_space(20.0);
-                ui.heading("Цвет");
-                ui.add_space(8.0);
-                for row in INK_COLORS.chunks(4) {
-                    ui.horizontal(|ui| {
-                        for color in row {
-                            let selected = self.selected_color == *color;
-                            let response = ui.add(
-                                egui::Button::new(if selected { "●" } else { " " })
-                                    .fill(color32(*color))
-                                    .min_size(Vec2::splat(30.0)),
-                            );
-                            if response.clicked() {
-                                self.selected_color = *color;
-                            }
+                ui.add_space(12.0);
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(37, 40, 47))
+                    .corner_radius(10.0)
+                    .inner_margin(8.0)
+                    .show(ui, |ui| {
+                        ui.heading("Цвет");
+                        ui.add_space(8.0);
+                        for row in INK_COLORS.chunks(4) {
+                            ui.horizontal(|ui| {
+                                for color in row {
+                                    let selected = self.selected_color == *color;
+                                    let response = ui.add(
+                                        egui::Button::new(if selected { "●" } else { " " })
+                                            .fill(color32(*color))
+                                            .min_size(Vec2::splat(30.0)),
+                                    );
+                                    if response.clicked() {
+                                        self.selected_color = *color;
+                                    }
+                                }
+                            });
                         }
                     });
-                }
 
                 if !self.project.lab2_polygons.is_empty() {
                     ui.add_space(16.0);
@@ -269,9 +394,13 @@ impl PainterApp {
                             self.lab1_tool_active = false;
                             self.lab2_polygon_tool_active = false;
                             self.lab3_spline_tool_active = false;
+                            self.lab4_image_tool_active = false;
+                            self.lab4_fill_tool_active = false;
                             self.eraser_active = false;
                             self.active_polygon_points.clear();
                             self.active_spline_points.clear();
+                            self.active_fill_points.clear();
+                            self.active_raster_start = None;
                         }
                     }
                 }
@@ -321,6 +450,10 @@ impl PainterApp {
                     "Добавьте не менее трёх вершин и завершите полигон кнопкой выше."
                 } else if self.lab3_spline_tool_active {
                     "Добавьте не менее трёх опорных точек и завершите сплайн кнопкой выше."
+                } else if self.lab4_image_tool_active {
+                    "Импортируйте изображение и перетащите мышь по холсту, чтобы задать его размер."
+                } else if self.lab4_fill_tool_active {
+                    "Задайте вершины замкнутого контура и нажмите «Залить контур»."
                 } else {
                     "Зажмите левую кнопку мыши и ведите курсор по холсту."
                 });
@@ -340,13 +473,14 @@ impl PainterApp {
                     ui.label(&self.status);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(format!(
-                            "Штрихов: {} · фигур: {} · полигонов: {} · сплайнов: {}",
+                            "Штрихов: {} · фигур: {} · полигонов: {} · сплайнов: {} · растров: {}",
                             self.project.strokes.len(),
                             self.project.lab1_figures.len()
                                 + self.project.lab2_polygons.len()
                                 + self.project.lab3_splines.len(),
                             self.project.lab2_polygons.len(),
-                            self.project.lab3_splines.len()
+                            self.project.lab3_splines.len(),
+                            self.project.lab4_rasters.len()
                         ));
                     });
                 });
@@ -365,6 +499,21 @@ impl PainterApp {
                 let (canvas_rect, response) =
                     ui.allocate_exact_size(canvas_size, Sense::click_and_drag());
                 self.canvas_size = canvas_rect.size();
+                while self.raster_textures.len() < self.project.lab4_rasters.len() {
+                    let index = self.raster_textures.len();
+                    let texture =
+                        self.project.lab4_rasters[index]
+                            .bitmap()
+                            .color_image()
+                            .map(|image| {
+                                context.load_texture(
+                                    format!("project-raster-{index}"),
+                                    image,
+                                    egui::TextureOptions::LINEAR,
+                                )
+                            });
+                    self.raster_textures.push(texture);
+                }
                 let painter = ui.painter_at(canvas_rect);
 
                 painter.rect_filled(canvas_rect, 6.0, Color32::WHITE);
@@ -445,6 +594,54 @@ impl PainterApp {
                         self.status =
                             format!("Опорных точек сплайна: {}", self.active_spline_points.len());
                     }
+                } else if self.lab4_image_tool_active {
+                    if response.drag_started() {
+                        self.active_raster_start = response.interact_pointer_pos();
+                    }
+
+                    let mut finished_drag = false;
+                    if response.drag_stopped() {
+                        if let (Some(bitmap), Some(start), Some(end)) = (
+                            self.pending_raster.as_ref(),
+                            self.active_raster_start,
+                            response.interact_pointer_pos(),
+                        ) && let Some(image) =
+                            RasterImage::from_drag(bitmap.clone(), canvas_rect, start, end)
+                        {
+                            self.project.lab4_rasters.push(image);
+                            self.pending_raster = None;
+                            self.pending_raster_texture = None;
+                            self.lab4_image_tool_active = false;
+                            self.status = "Изображение размещено".to_owned();
+                            finished_drag = true;
+                        }
+                        self.active_raster_start = None;
+                    }
+
+                    if !finished_drag
+                        && response.clicked()
+                        && let (Some(bitmap), Some(position)) = (
+                            self.pending_raster.as_ref(),
+                            response.interact_pointer_pos(),
+                        )
+                        && let Some(image) =
+                            RasterImage::at_center(bitmap.clone(), canvas_rect, position)
+                    {
+                        self.project.lab4_rasters.push(image);
+                        self.pending_raster = None;
+                        self.pending_raster_texture = None;
+                        self.lab4_image_tool_active = false;
+                        self.active_raster_start = None;
+                        self.status = "Изображение размещено".to_owned();
+                    }
+                } else if self.lab4_fill_tool_active {
+                    if response.clicked()
+                        && let Some(position) = response.interact_pointer_pos()
+                    {
+                        self.active_fill_points
+                            .push(normalized_position(canvas_rect, position));
+                        self.status = format!("Вершин контура: {}", self.active_fill_points.len());
+                    }
                 } else {
                     if response.drag_started() {
                         let position = response
@@ -494,11 +691,28 @@ impl PainterApp {
                 for spline in &self.project.lab3_splines {
                     spline.show(&painter, canvas_rect);
                 }
+                for (image, texture) in self.project.lab4_rasters.iter().zip(&self.raster_textures)
+                {
+                    if let Some(texture) = texture {
+                        image.show(&painter, canvas_rect, texture);
+                    }
+                }
                 if let Some(stroke) = &self.active_stroke {
                     paint_stroke(&painter, canvas_rect, stroke);
                 }
                 if let Some(figure) = &self.active_figure {
                     figure.show(&painter, canvas_rect);
+                }
+                if let (Some(start), Some(bitmap), Some(texture)) = (
+                    self.active_raster_start,
+                    self.pending_raster.as_ref(),
+                    self.pending_raster_texture.as_ref(),
+                ) && response.hovered()
+                    && let Some(end) = response.interact_pointer_pos()
+                    && let Some(preview) =
+                        RasterImage::from_drag(bitmap.clone(), canvas_rect, start, end)
+                {
+                    preview.show(&painter, canvas_rect, texture);
                 }
                 if !self.active_polygon_points.is_empty() {
                     let mut points = self
@@ -553,6 +767,30 @@ impl PainterApp {
                         painter.circle_filled(*point, 3.0, color32(self.selected_color));
                     }
                 }
+                if !self.active_fill_points.is_empty() {
+                    let mut points = self
+                        .active_fill_points
+                        .iter()
+                        .map(|point| canvas_position(canvas_rect, *point))
+                        .collect::<Vec<_>>();
+                    if response.hovered()
+                        && let Some(position) = response.interact_pointer_pos()
+                        && points
+                            .last()
+                            .is_none_or(|last| last.distance(position) > 2.0)
+                    {
+                        points.push(position);
+                    }
+                    for pair in points.windows(2) {
+                        painter.line_segment(
+                            [pair[0], pair[1]],
+                            egui::Stroke::new(1.5_f32, color32(self.selected_color)),
+                        );
+                    }
+                    for point in points.iter().take(self.active_fill_points.len()) {
+                        painter.circle_filled(*point, 3.0, color32(self.selected_color));
+                    }
+                }
             });
     }
 
@@ -579,13 +817,241 @@ impl PainterApp {
         }
     }
 
+    fn open_raster_fill_settings(&mut self) {
+        self.fill_dialog_brushes = Some(self.project.raster_brushes.clone());
+        self.fill_dialog_selection = self.selected_raster_brush;
+        self.fill_dialog_open = true;
+    }
+
+    fn show_raster_fill_settings(&mut self, context: &egui::Context) {
+        if !self.fill_dialog_open {
+            return;
+        }
+
+        let built_ins = RasterBrush::built_ins();
+        let mut selected = self.fill_dialog_selection;
+        let mut add_brush = false;
+        let mut remove_brush = false;
+        let mut apply = false;
+        let mut cancel = false;
+        let mut is_open = self.fill_dialog_open;
+
+        egui::Window::new("Параметры заливки")
+            .id(egui::Id::new("raster_fill_settings"))
+            .open(&mut is_open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(400.0)
+            .show(context, |ui| {
+                ui.label("Выберите текстуру для заливки контура.");
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    for (index, brush) in built_ins.iter().enumerate() {
+                        if raster_brush_card(ui, brush, selected == index, self.selected_color)
+                            .clicked()
+                        {
+                            selected = index;
+                        }
+                    }
+                    if let Some(brushes) = self.fill_dialog_brushes.as_ref() {
+                        for (custom_index, brush) in brushes.iter().enumerate() {
+                            let index = BUILTIN_BRUSH_COUNT + custom_index;
+                            if raster_brush_card(ui, brush, selected == index, self.selected_color)
+                                .clicked()
+                            {
+                                selected = index;
+                            }
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Добавить из файла…").clicked() {
+                        add_brush = true;
+                    }
+                    let can_remove = selected >= BUILTIN_BRUSH_COUNT
+                        && self
+                            .fill_dialog_brushes
+                            .as_ref()
+                            .is_some_and(|brushes| selected - BUILTIN_BRUSH_COUNT < brushes.len());
+                    if ui
+                        .add_enabled(can_remove, egui::Button::new("Удалить выбранный"))
+                        .clicked()
+                    {
+                        remove_brush = true;
+                    }
+                });
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Применить").clicked() {
+                        apply = true;
+                    }
+                    if ui.button("Отмена").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        self.fill_dialog_selection = selected;
+        if remove_brush
+            && let Some(brushes) = self.fill_dialog_brushes.as_mut()
+            && let Some(index) = selected.checked_sub(BUILTIN_BRUSH_COUNT)
+            && index < brushes.len()
+        {
+            brushes.remove(index);
+            self.fill_dialog_selection = selected.min(BUILTIN_BRUSH_COUNT + brushes.len() - 1);
+        }
+        if add_brush {
+            self.add_custom_raster_brush();
+        }
+        if apply {
+            self.project.raster_brushes = self.fill_dialog_brushes.take().unwrap_or_default();
+            self.selected_raster_brush = self
+                .fill_dialog_selection
+                .min(BUILTIN_BRUSH_COUNT + self.project.raster_brushes.len() - 1);
+            self.fill_dialog_open = false;
+            self.status = format!(
+                "Шаблон заливки: {}",
+                self.raster_brush_name(self.selected_raster_brush)
+            );
+        } else if cancel || !is_open {
+            self.fill_dialog_brushes = None;
+            self.fill_dialog_open = false;
+        } else {
+            self.fill_dialog_open = true;
+        }
+    }
+
+    fn add_custom_raster_brush(&mut self) {
+        let Some(path) = FileDialog::new()
+            .add_filter("Растровое изображение", &["png", "jpg", "jpeg", "bmp"])
+            .pick_file()
+        else {
+            return;
+        };
+        let name = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Мой растр")
+            .chars()
+            .take(64)
+            .collect::<String>();
+        let result = RasterBitmap::load(&path)
+            .map(|bitmap| RasterBrush::new(name, bitmap))
+            .map_err(|error| error.to_owned());
+        match result {
+            Ok(Some(brush)) => {
+                if let Some(brushes) = self.fill_dialog_brushes.as_mut() {
+                    self.fill_dialog_selection = BUILTIN_BRUSH_COUNT + brushes.len();
+                    brushes.push(brush);
+                    self.status =
+                        "Растр добавлен в палитру; нажмите «Применить», чтобы сохранить".to_owned();
+                }
+            }
+            Ok(None) => self.status = "Не удалось добавить растр: некорректное имя".to_owned(),
+            Err(error) => self.status = format!("Не удалось загрузить растр: {error}"),
+        }
+    }
+
+    fn raster_brush_name(&self, index: usize) -> String {
+        let built_ins = RasterBrush::built_ins();
+        if index < BUILTIN_BRUSH_COUNT {
+            built_ins[index].name().to_owned()
+        } else {
+            self.project
+                .raster_brushes
+                .get(index - BUILTIN_BRUSH_COUNT)
+                .map_or_else(|| "Точки".to_owned(), |brush| brush.name().to_owned())
+        }
+    }
+
+    fn finish_raster_fill(&mut self) {
+        let points = std::mem::take(&mut self.active_fill_points);
+        let canvas_size = [
+            self.canvas_size.x.round() as u32,
+            self.canvas_size.y.round() as u32,
+        ];
+        let built_ins = RasterBrush::built_ins();
+        let brush = if self.selected_raster_brush < BUILTIN_BRUSH_COUNT {
+            built_ins.get(self.selected_raster_brush)
+        } else {
+            self.project
+                .raster_brushes
+                .get(self.selected_raster_brush - BUILTIN_BRUSH_COUNT)
+        };
+        if let Some(fill) = brush.and_then(|brush| {
+            RasterImage::patterned_polygon(points.clone(), canvas_size, brush, self.selected_color)
+        }) {
+            self.project.lab4_rasters.push(fill);
+            self.status = format!(
+                "Контур заполнен: {}",
+                self.raster_brush_name(self.selected_raster_brush)
+            );
+        } else {
+            self.active_fill_points = points;
+            self.status =
+                "Для заливки нужны три неколлинеарные вершины и корректный шаблон".to_owned();
+        }
+    }
+
+    fn load_raster_image(&mut self, context: &egui::Context) {
+        let Some(path) = FileDialog::new()
+            .add_filter("Растровое изображение", &["png", "jpg", "jpeg", "bmp"])
+            .pick_file()
+        else {
+            return;
+        };
+
+        match RasterBitmap::load(&path) {
+            Ok(bitmap) => {
+                self.pending_raster_texture = bitmap.color_image().map(|image| {
+                    context.load_texture(
+                        "pending-raster-image",
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    )
+                });
+                self.pending_raster = Some(bitmap);
+                self.lab4_image_tool_active = true;
+                self.lab4_fill_tool_active = false;
+                self.lab1_tool_active = false;
+                self.lab2_polygon_tool_active = false;
+                self.lab3_spline_tool_active = false;
+                self.eraser_active = false;
+                self.active_polygon_points.clear();
+                self.active_spline_points.clear();
+                self.active_fill_points.clear();
+                self.active_raster_start = None;
+                self.selected_polygon = None;
+                self.status = format!(
+                    "Изображение загружено: {}; перетащите его на холст",
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("растр")
+                );
+            }
+            Err(error) => self.status = format!("Не удалось загрузить изображение: {error}"),
+        }
+    }
+
     fn new_project(&mut self) {
+        let raster_brushes = std::mem::take(&mut self.project.raster_brushes);
         self.project = Project::default();
+        self.project.raster_brushes = raster_brushes;
+        self.lab4_image_tool_active = false;
+        self.lab4_fill_tool_active = false;
+        self.fill_dialog_open = false;
+        self.fill_dialog_brushes = None;
         self.active_stroke = None;
         self.active_figure_start = None;
         self.active_figure = None;
         self.active_polygon_points.clear();
         self.active_spline_points.clear();
+        self.active_fill_points.clear();
+        self.active_raster_start = None;
+        self.pending_raster = None;
+        self.pending_raster_texture = None;
+        self.raster_textures.clear();
         self.selected_polygon = None;
         self.current_file = None;
         self.status = "Создан новый проект".to_owned();
@@ -595,11 +1061,20 @@ impl PainterApp {
         self.project.strokes.clear();
         self.project.lab1_figures.clear();
         self.project.lab2_polygons.clear();
+        self.project.lab3_splines.clear();
+        self.project.lab4_rasters.clear();
         self.active_stroke = None;
         self.active_figure_start = None;
         self.active_figure = None;
         self.active_polygon_points.clear();
         self.active_spline_points.clear();
+        self.active_fill_points.clear();
+        self.active_raster_start = None;
+        self.pending_raster = None;
+        self.pending_raster_texture = None;
+        self.raster_textures.clear();
+        self.lab4_image_tool_active = false;
+        self.lab4_fill_tool_active = false;
         self.selected_polygon = None;
         self.status = "Холст очищен".to_owned();
     }
@@ -629,17 +1104,27 @@ impl PainterApp {
             return;
         };
 
-        match File::open(&path)
-            .map(BufReader::new)
-            .and_then(|reader| serde_json::from_reader(reader).map_err(std::io::Error::other))
-        {
-            Ok(project) => {
+        match File::open(&path).map(BufReader::new).and_then(|reader| {
+            serde_json::from_reader::<_, Project>(reader).map_err(std::io::Error::other)
+        }) {
+            Ok(mut project) => {
+                project.raster_brushes.retain(RasterBrush::is_valid);
                 self.project = project;
+                self.lab4_image_tool_active = false;
+                self.lab4_fill_tool_active = false;
+                self.fill_dialog_open = false;
+                self.fill_dialog_brushes = None;
+                self.selected_raster_brush = 0;
                 self.active_stroke = None;
                 self.active_figure_start = None;
                 self.active_figure = None;
                 self.active_polygon_points.clear();
                 self.active_spline_points.clear();
+                self.active_fill_points.clear();
+                self.active_raster_start = None;
+                self.pending_raster = None;
+                self.pending_raster_texture = None;
+                self.raster_textures.clear();
                 self.selected_polygon = None;
                 self.current_file = Some(path.clone());
                 self.status = format!("Открыт проект: {}", path.display());
@@ -703,10 +1188,10 @@ fn pattern_button(ui: &mut egui::Ui, pattern: Pattern, selected: bool) -> egui::
     };
     let icon_color = Color32::from_rgb(225, 228, 235);
     let painter = ui.painter();
-    painter.rect_filled(rect, 5.0, fill);
+    painter.rect_filled(rect, 10.0, fill);
     painter.rect_stroke(
         rect,
-        5.0,
+        10.0,
         egui::Stroke::new(
             1.0_f32,
             if selected {
@@ -786,10 +1271,10 @@ fn shape_tool_button(ui: &mut egui::Ui, selected: bool, color: [u8; 4]) -> egui:
         Color32::from_rgb(48, 51, 59)
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, 5.0, fill);
+    painter.rect_filled(rect, 10.0, fill);
     painter.rect_stroke(
         rect,
-        5.0,
+        10.0,
         egui::Stroke::new(
             1.0_f32,
             if selected {
@@ -834,10 +1319,10 @@ fn polygon_tool_button(ui: &mut egui::Ui, selected: bool, color: [u8; 4]) -> egu
         Color32::from_rgb(48, 51, 59)
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, 5.0, fill);
+    painter.rect_filled(rect, 10.0, fill);
     painter.rect_stroke(
         rect,
-        5.0,
+        10.0,
         egui::Stroke::new(
             1.0_f32,
             if selected {
@@ -882,10 +1367,10 @@ fn spline_tool_button(ui: &mut egui::Ui, selected: bool, color: [u8; 4]) -> egui
         Color32::from_rgb(48, 51, 59)
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, 5.0, fill);
+    painter.rect_filled(rect, 10.0, fill);
     painter.rect_stroke(
         rect,
-        5.0,
+        10.0,
         egui::Stroke::new(
             1.0_f32,
             if selected {
@@ -918,6 +1403,254 @@ fn spline_tool_button(ui: &mut egui::Ui, selected: bool, color: [u8; 4]) -> egui
         Color32::from_rgb(225, 228, 235),
     );
     response
+}
+
+fn raster_tool_button(ui: &mut egui::Ui, selected: bool) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::click());
+    let fill = if selected {
+        Color32::from_rgb(65, 78, 100)
+    } else if response.hovered() {
+        Color32::from_rgb(56, 59, 68)
+    } else {
+        Color32::from_rgb(48, 51, 59)
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 10.0, fill);
+    painter.rect_stroke(
+        rect,
+        10.0,
+        egui::Stroke::new(
+            1.0_f32,
+            if selected {
+                Color32::from_rgb(115, 153, 215)
+            } else {
+                Color32::from_rgb(70, 73, 82)
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+
+    let image = Rect::from_min_size(
+        Pos2::new(rect.left() + 11.0, rect.center().y - 9.0),
+        Vec2::new(22.0, 18.0),
+    );
+    let icon_color = Color32::from_rgb(225, 228, 235);
+    painter.rect_stroke(
+        image,
+        1.0,
+        egui::Stroke::new(1.5_f32, icon_color),
+        egui::StrokeKind::Inside,
+    );
+    painter.circle_filled(
+        Pos2::new(image.right() - 5.0, image.top() + 5.0),
+        1.5,
+        icon_color,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(image.left() + 2.0, image.bottom() - 3.0),
+            Pos2::new(image.left() + 8.0, image.center().y),
+        ],
+        egui::Stroke::new(1.5_f32, icon_color),
+    );
+    painter.line_segment(
+        [
+            Pos2::new(image.left() + 8.0, image.center().y),
+            Pos2::new(image.left() + 12.0, image.bottom() - 7.0),
+        ],
+        egui::Stroke::new(1.5_f32, icon_color),
+    );
+    painter.line_segment(
+        [
+            Pos2::new(image.left() + 12.0, image.bottom() - 7.0),
+            Pos2::new(image.right() - 2.0, image.bottom() - 2.0),
+        ],
+        egui::Stroke::new(1.5_f32, icon_color),
+    );
+    painter.text(
+        Pos2::new(rect.left() + 44.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        "Изображение",
+        egui::FontId::proportional(14.0),
+        icon_color,
+    );
+    response
+}
+
+fn raster_fill_tool_button(ui: &mut egui::Ui, selected: bool, width: f32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::click());
+    let fill = if selected {
+        Color32::from_rgb(65, 78, 100)
+    } else if response.hovered() {
+        Color32::from_rgb(56, 59, 68)
+    } else {
+        Color32::from_rgb(48, 51, 59)
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 10.0, fill);
+    painter.rect_stroke(
+        rect,
+        10.0,
+        egui::Stroke::new(
+            1.0_f32,
+            if selected {
+                Color32::from_rgb(115, 153, 215)
+            } else {
+                Color32::from_rgb(70, 73, 82)
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+
+    for y in 0..4 {
+        for x in 0..4 {
+            let cell = Rect::from_min_size(
+                Pos2::new(
+                    rect.left() + 12.0 + x as f32 * 5.0,
+                    rect.top() + 10.0 + y as f32 * 5.0,
+                ),
+                Vec2::splat(4.0),
+            );
+            let color = match (x + y) % 3 {
+                0 => Color32::from_rgb(240, 160, 45),
+                1 => Color32::from_rgb(147, 83, 190),
+                _ => Color32::from_rgb(25, 155, 170),
+            };
+            painter.rect_filled(cell, 1.0, color);
+        }
+    }
+    painter.text(
+        Pos2::new(rect.left() + 44.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        "Заливка",
+        egui::FontId::proportional(14.0),
+        Color32::from_rgb(225, 228, 235),
+    );
+    response
+}
+
+fn eraser_tool_button(ui: &mut egui::Ui, selected: bool) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::click());
+    let fill = if selected {
+        Color32::from_rgb(65, 78, 100)
+    } else if response.hovered() {
+        Color32::from_rgb(56, 59, 68)
+    } else {
+        Color32::from_rgb(48, 51, 59)
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 10.0, fill);
+    painter.rect_stroke(
+        rect,
+        10.0,
+        egui::Stroke::new(
+            1.0_f32,
+            if selected {
+                Color32::from_rgb(115, 153, 215)
+            } else {
+                Color32::from_rgb(70, 73, 82)
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    let center = Pos2::new(rect.left() + 22.0, rect.center().y);
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            center + Vec2::new(-10.0, -3.0),
+            center + Vec2::new(-3.0, -10.0),
+            center + Vec2::new(10.0, 3.0),
+            center + Vec2::new(3.0, 10.0),
+        ],
+        Color32::from_rgb(240, 160, 45),
+        egui::Stroke::new(1.0_f32, Color32::from_rgb(225, 228, 235)),
+    ));
+    painter.line_segment(
+        [center + Vec2::new(-4.0, 4.0), center + Vec2::new(4.0, -4.0)],
+        egui::Stroke::new(1.0_f32, Color32::from_rgb(37, 40, 47)),
+    );
+    painter.text(
+        Pos2::new(rect.left() + 44.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        "Стёрка",
+        egui::FontId::proportional(14.0),
+        Color32::from_rgb(225, 228, 235),
+    );
+    response
+}
+
+fn raster_brush_card(
+    ui: &mut egui::Ui,
+    brush: &RasterBrush,
+    selected: bool,
+    tint_color: [u8; 4],
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(122.0, 76.0), Sense::click());
+    let fill = if selected {
+        Color32::from_rgb(65, 78, 100)
+    } else if response.hovered() {
+        Color32::from_rgb(56, 59, 68)
+    } else {
+        Color32::from_rgb(48, 51, 59)
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 10.0, fill);
+    painter.rect_stroke(
+        rect,
+        10.0,
+        egui::Stroke::new(
+            1.0_f32,
+            if selected {
+                Color32::from_rgb(115, 153, 215)
+            } else {
+                Color32::from_rgb(70, 73, 82)
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+
+    let preview = Rect::from_min_size(rect.min + Vec2::splat(8.0), Vec2::new(46.0, 60.0));
+    painter.rect_filled(preview, 4.0, Color32::from_rgb(37, 40, 47));
+    let [bitmap_width, bitmap_height] = brush.bitmap().dimensions();
+    if bitmap_width > 0 && bitmap_height > 0 && brush.is_valid() {
+        for y in 0..8 {
+            for x in 0..6 {
+                let source_x = (x * bitmap_width / 6).min(bitmap_width - 1);
+                let source_y = (y * bitmap_height / 8).min(bitmap_height - 1);
+                let cell = Rect::from_min_max(
+                    Pos2::new(
+                        preview.left() + x as f32 * preview.width() / 6.0,
+                        preview.top() + y as f32 * preview.height() / 8.0,
+                    ),
+                    Pos2::new(
+                        preview.left() + (x + 1) as f32 * preview.width() / 6.0,
+                        preview.top() + (y + 1) as f32 * preview.height() / 8.0,
+                    ),
+                );
+                painter.rect_filled(
+                    cell,
+                    0.0,
+                    brush.preview_color(source_x, source_y, tint_color),
+                );
+            }
+        }
+    }
+
+    let short_name = brush.name().chars().take(8).collect::<String>();
+    let short_name = if brush.name().chars().count() > 8 {
+        format!("{short_name}…")
+    } else {
+        short_name
+    };
+    painter.text(
+        Pos2::new(preview.right() + 6.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        short_name,
+        egui::FontId::proportional(12.0),
+        Color32::from_rgb(225, 228, 235),
+    );
+    response.on_hover_text(brush.name())
 }
 
 fn paint_stroke(painter: &egui::Painter, rect: Rect, stroke: &BrushStroke) {

@@ -40,6 +40,10 @@ pub struct Project {
     pub lab2_polygons: Vec<crate::lab2::Polygon>,
     #[serde(default)]
     pub lab3_splines: Vec<crate::lab3::Spline>,
+    #[serde(default)]
+    pub lab4_rasters: Vec<crate::lab4::RasterImage>,
+    #[serde(default)]
+    pub raster_brushes: Vec<crate::lab4::RasterBrush>,
 }
 
 #[cfg(test)]
@@ -80,6 +84,22 @@ mod tests {
                 )
                 .unwrap(),
             ],
+            lab4_rasters: vec![
+                crate::lab4::RasterImage::patterned_polygon(
+                    vec![[0.1, 0.1], [0.5, 0.1], [0.3, 0.5]],
+                    [100, 100],
+                    &crate::lab4::RasterBrush::built_ins()[0],
+                    [25, 155, 170, 255],
+                )
+                .unwrap(),
+            ],
+            raster_brushes: vec![
+                crate::lab4::RasterBrush::new(
+                    "custom".to_owned(),
+                    crate::lab4::RasterBitmap::new(1, 1, vec![1, 2, 3, 255]).unwrap(),
+                )
+                .unwrap(),
+            ],
         };
 
         let json = serde_json::to_string(&project).unwrap();
@@ -95,5 +115,7 @@ mod tests {
         assert!(decoded.lab1_figures.is_empty());
         assert!(decoded.lab2_polygons.is_empty());
         assert!(decoded.lab3_splines.is_empty());
+        assert!(decoded.lab4_rasters.is_empty());
+        assert!(decoded.raster_brushes.is_empty());
     }
 }

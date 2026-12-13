@@ -37,6 +37,7 @@ impl Polygon {
         Some(Self { points, color })
     }
 
+    #[cfg(test)]
     pub fn contains(&self, point: [f32; 2]) -> bool {
         if self.points.len() < 3 || !point[0].is_finite() || !point[1].is_finite() {
             return false;
@@ -166,7 +167,7 @@ impl Polygon {
             }
             intersections.sort_by(f32::total_cmp);
 
-            for pair in intersections.chunks_exact(2) {
+            for pair in intersections.as_chunks::<2>().0 {
                 let left = pair[0].max(canvas.left());
                 let right = pair[1].min(canvas.right());
                 if left < right {
