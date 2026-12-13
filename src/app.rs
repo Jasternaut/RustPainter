@@ -1,0 +1,437 @@
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Write};
+use std::path::PathBuf;
+
+use eframe::egui::{self, Color32, Pos2, Rect, Sense, Vec2};
+use rfd::FileDialog;
+
+use crate::model::{Pattern, Project, Stroke as BrushStroke};
+
+const INK_COLORS: [[u8; 4]; 8] = [
+    [35, 40, 48, 255],
+    [218, 66, 66, 255],
+    [49, 112, 220, 255],
+    [36, 155, 105, 255],
+    [240, 160, 45, 255],
+    [147, 83, 190, 255],
+    [25, 155, 170, 255],
+    [245, 245, 245, 255],
+];
+
+pub struct PainterApp {
+    project: Project,
+    selected_pattern: Pattern,
+    selected_color: [u8; 4],
+    eraser_active: bool,
+    active_stroke: Option<BrushStroke>,
+    current_file: Option<PathBuf>,
+    status: String,
+}
+
+impl Default for PainterApp {
+    fn default() -> Self {
+        Self {
+            project: Project::default(),
+            selected_pattern: Pattern::Solid,
+            selected_color: INK_COLORS[0],
+            eraser_active: false,
+            active_stroke: None,
+            current_file: None,
+            status: "Готово к рисованию".to_owned(),
+        }
+    }
+}
+
+impl eframe::App for PainterApp {
+    fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
+        self.show_toolbar(context);
+        self.show_pattern_palette(context);
+        self.show_status(context);
+        self.show_canvas(context);
+    }
+}
+
+impl PainterApp {
+    fn show_toolbar(&mut self, context: &egui::Context) {
+        egui::TopBottomPanel::top("toolbar")
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(37, 40, 47))
+                    .inner_margin(10.0),
+            )
+            .show(context, |ui| {
+                ui.horizontal(|ui| {
+                    ui.heading("RustPainter");
+                    ui.separator();
+
+                    if ui.button("Новый проект").clicked() {
+                        self.new_project();
+                    }
+                    if ui.button("Открыть").clicked() {
+                        self.open_project();
+                    }
+                    if ui.button("Сохранить").clicked() {
+                        self.save_project();
+                    }
+                    if ui.button("Очистить холст").clicked() {
+                        self.clear_canvas();
+                    }
+                    if ui.selectable_label(self.eraser_active, "Стёрка").clicked() {
+                        self.eraser_active = !self.eraser_active;
+                        self.status = if self.eraser_active {
+                            "Стёрка включена".to_owned()
+                        } else {
+                            "Стёрка выключена".to_owned()
+                        };
+                    }
+
+                    ui.separator();
+                    let file_name = self
+                        .current_file
+                        .as_ref()
+                        .and_then(|path| path.file_name())
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("Без названия");
+                    ui.label(egui::RichText::new(file_name).color(Color32::LIGHT_GRAY));
+                });
+            });
+    }
+
+    fn show_pattern_palette(&mut self, context: &egui::Context) {
+        egui::SidePanel::left("pattern_palette")
+            .default_width(190.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(43, 46, 54))
+                    .inner_margin(14.0),
+            )
+            .show(context, |ui| {
+                ui.heading("Паттерны");
+                ui.add_space(8.0);
+
+                for pattern in Pattern::ALL {
+                    ui.selectable_value(&mut self.selected_pattern, pattern, pattern.label());
+                }
+
+                ui.add_space(20.0);
+                ui.heading("Цвет");
+                ui.add_space(8.0);
+                for row in INK_COLORS.chunks(4) {
+                    ui.horizontal(|ui| {
+                        for color in row {
+                            let selected = self.selected_color == *color;
+                            let response = ui.add(
+                                egui::Button::new(if selected { "●" } else { " " })
+                                    .fill(color32(*color))
+                                    .min_size(Vec2::splat(30.0)),
+                            );
+                            if response.clicked() {
+                                self.selected_color = *color;
+                            }
+                        }
+                    });
+                }
+
+                ui.add_space(20.0);
+                ui.label("Зажмите левую кнопку мыши и ведите курсор по холсту.");
+            });
+    }
+
+    fn show_status(&self, context: &egui::Context) {
+        egui::TopBottomPanel::bottom("status_bar")
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(37, 40, 47))
+                    .inner_margin(8.0),
+            )
+            .show(context, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(&self.status);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(format!("Штрихов: {}", self.project.strokes.len()));
+                    });
+                });
+            });
+    }
+
+    fn show_canvas(&mut self, context: &egui::Context) {
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(31, 33, 39))
+                    .inner_margin(16.0),
+            )
+            .show(context, |ui| {
+                let canvas_size = ui.available_size();
+                let (canvas_rect, response) =
+                    ui.allocate_exact_size(canvas_size, Sense::click_and_drag());
+                let painter = ui.painter_at(canvas_rect);
+
+                painter.rect_filled(canvas_rect, 6.0, Color32::WHITE);
+                painter.rect_stroke(
+                    canvas_rect,
+                    6.0,
+                    egui::Stroke::new(1.0_f32, Color32::from_rgb(120, 125, 135)),
+                    egui::StrokeKind::Inside,
+                );
+
+                if response.drag_started() {
+                    let position = response
+                        .interact_pointer_pos()
+                        .unwrap_or(canvas_rect.center());
+                    self.active_stroke = Some(self.create_stroke(canvas_rect, position));
+                }
+
+                if response.dragged()
+                    && let (Some(stroke), Some(position)) =
+                        (&mut self.active_stroke, response.interact_pointer_pos())
+                {
+                    let point = normalized_position(canvas_rect, position);
+                    if stroke.points.last().is_none_or(|last| {
+                        let dx = last[0] - point[0];
+                        let dy = last[1] - point[1];
+                        dx * dx + dy * dy > 0.00001
+                    }) {
+                        stroke.points.push(point);
+                    }
+                }
+
+                if response.drag_stopped()
+                    && let Some(stroke) = self.active_stroke.take()
+                {
+                    self.project.strokes.push(stroke);
+                }
+
+                if response.clicked()
+                    && let Some(position) = response.interact_pointer_pos()
+                {
+                    self.project
+                        .strokes
+                        .push(self.create_stroke(canvas_rect, position));
+                }
+
+                for stroke in &self.project.strokes {
+                    paint_stroke(&painter, canvas_rect, stroke);
+                }
+                if let Some(stroke) = &self.active_stroke {
+                    paint_stroke(&painter, canvas_rect, stroke);
+                }
+            });
+    }
+
+    fn new_project(&mut self) {
+        self.project = Project::default();
+        self.active_stroke = None;
+        self.current_file = None;
+        self.status = "Создан новый проект".to_owned();
+    }
+
+    fn clear_canvas(&mut self) {
+        self.project.strokes.clear();
+        self.active_stroke = None;
+        self.status = "Холст очищен".to_owned();
+    }
+
+    fn create_stroke(&self, canvas_rect: Rect, position: Pos2) -> BrushStroke {
+        BrushStroke {
+            points: vec![normalized_position(canvas_rect, position)],
+            pattern: if self.eraser_active {
+                Pattern::Solid
+            } else {
+                self.selected_pattern
+            },
+            color: if self.eraser_active {
+                [255, 255, 255, 255]
+            } else {
+                self.selected_color
+            },
+            width: if self.eraser_active { 20.0 } else { 4.0 },
+        }
+    }
+
+    fn open_project(&mut self) {
+        let Some(path) = FileDialog::new()
+            .add_filter("Проект RustPainter", &["rpaint"])
+            .pick_file()
+        else {
+            return;
+        };
+
+        match File::open(&path)
+            .map(BufReader::new)
+            .and_then(|reader| serde_json::from_reader(reader).map_err(std::io::Error::other))
+        {
+            Ok(project) => {
+                self.project = project;
+                self.active_stroke = None;
+                self.current_file = Some(path.clone());
+                self.status = format!("Открыт проект: {}", path.display());
+            }
+            Err(error) => self.status = format!("Не удалось открыть проект: {error}"),
+        }
+    }
+
+    fn save_project(&mut self) {
+        let path = self.current_file.clone().or_else(|| {
+            FileDialog::new()
+                .add_filter("Проект RustPainter", &["rpaint"])
+                .set_file_name("Без названия.rpaint")
+                .save_file()
+        });
+        let Some(path) = path else {
+            return;
+        };
+
+        let result = File::create(&path)
+            .map(BufWriter::new)
+            .and_then(|mut writer| {
+                serde_json::to_writer_pretty(&mut writer, &self.project)
+                    .map_err(std::io::Error::other)?;
+                writer.flush()
+            });
+
+        match result {
+            Ok(()) => {
+                self.current_file = Some(path.clone());
+                self.status = format!("Проект сохранён: {}", path.display());
+            }
+            Err(error) => self.status = format!("Не удалось сохранить проект: {error}"),
+        }
+    }
+}
+
+fn normalized_position(rect: Rect, position: Pos2) -> [f32; 2] {
+    [
+        ((position.x - rect.left()) / rect.width()).clamp(0.0, 1.0),
+        ((position.y - rect.top()) / rect.height()).clamp(0.0, 1.0),
+    ]
+}
+
+fn paint_stroke(painter: &egui::Painter, rect: Rect, stroke: &BrushStroke) {
+    let color = color32(stroke.color);
+    let points = stroke
+        .points
+        .iter()
+        .map(|point| {
+            Pos2::new(
+                rect.left() + point[0] * rect.width(),
+                rect.top() + point[1] * rect.height(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let width = stroke.width.max(1.0);
+
+    if points.len() == 1 {
+        paint_stamp(painter, points[0], stroke.pattern, color, width);
+        return;
+    }
+
+    for pair in points.windows(2) {
+        let start = pair[0];
+        let end = pair[1];
+        let delta = end - start;
+        let length = delta.length();
+        if length <= f32::EPSILON {
+            continue;
+        }
+
+        match stroke.pattern {
+            Pattern::Solid => {
+                painter.line_segment([start, end], egui::Stroke::new(width, color));
+            }
+            Pattern::Dots => {
+                let spacing = (width * 2.8).max(7.0);
+                for index in 0..=(length / spacing).ceil() as usize {
+                    let distance = (index as f32 * spacing).min(length);
+                    paint_stamp(
+                        painter,
+                        start + delta * (distance / length),
+                        Pattern::Dots,
+                        color,
+                        width,
+                    );
+                }
+            }
+            Pattern::Dashed => {
+                let dash_length = (width * 3.0).max(9.0);
+                let period = dash_length * 1.8;
+                let mut distance = 0.0;
+                while distance < length {
+                    let dash_end = (distance + dash_length).min(length);
+                    painter.line_segment(
+                        [
+                            start + delta * (distance / length),
+                            start + delta * (dash_end / length),
+                        ],
+                        egui::Stroke::new(width, color),
+                    );
+                    distance += period;
+                }
+            }
+            Pattern::Crosshatch => {
+                let spacing = (width * 3.5).max(12.0);
+                for index in 0..=(length / spacing).ceil() as usize {
+                    let distance = (index as f32 * spacing).min(length);
+                    let center = start + delta * (distance / length);
+                    let radius = width * 1.5;
+                    painter.line_segment(
+                        [
+                            center + Vec2::new(-radius, -radius),
+                            center + Vec2::new(radius, radius),
+                        ],
+                        egui::Stroke::new(width, color),
+                    );
+                    painter.line_segment(
+                        [
+                            center + Vec2::new(-radius, radius),
+                            center + Vec2::new(radius, -radius),
+                        ],
+                        egui::Stroke::new(width, color),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn paint_stamp(
+    painter: &egui::Painter,
+    center: Pos2,
+    pattern: Pattern,
+    color: Color32,
+    width: f32,
+) {
+    match pattern {
+        Pattern::Solid => {
+            painter.circle_filled(center, width / 2.0, color);
+        }
+        Pattern::Dots => {
+            painter.circle_filled(center, width / 2.0, color);
+        }
+        Pattern::Dashed => {
+            painter.circle_filled(center, width / 2.0, color);
+        }
+        Pattern::Crosshatch => {
+            let radius = width * 1.5;
+            painter.line_segment(
+                [
+                    center + Vec2::new(-radius, -radius),
+                    center + Vec2::new(radius, radius),
+                ],
+                egui::Stroke::new(width, color),
+            );
+            painter.line_segment(
+                [
+                    center + Vec2::new(-radius, radius),
+                    center + Vec2::new(radius, -radius),
+                ],
+                egui::Stroke::new(width, color),
+            );
+        }
+    }
+}
+
+fn color32(color: [u8; 4]) -> Color32 {
+    Color32::from_rgba_unmultiplied(color[0], color[1], color[2], color[3])
+}
